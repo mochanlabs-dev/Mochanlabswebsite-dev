@@ -6,6 +6,7 @@ const authMiddleware = require('../middleware/authMiddleware');
 const { query, queryOne, withTransaction } = require('../services/licenseDb');
 const L = require('../services/licensing');
 const M = require('../services/mobileLicense');
+const W = require('../services/webAccounts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -286,6 +287,89 @@ router.delete('/weighbridge/licenses/:id/mobile', wrap(async (req, res) => {
   const row = await queryOne('delete from weighbridge.mobile_accounts where license_id = $1 returning username', [req.params.id]);
   if (row) await L.logActivity(req.adminUser, 'mobile-account-removed', req.params.id, row.username, clientIp(req));
   res.json({ success: true });
+}));
+
+// ------------------------------------------------- accounts on the web version
+
+const WEB_CODE = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const NOT_SET_UP = 'The web version is not connected to this admin panel yet.';
+
+// A refusal from the web server is a message for the admin, not a crash.
+const web = (fn) => wrap(async (req, res) => {
+  if (!W.isConfigured()) return fail(res, 503, NOT_SET_UP);
+  res.set('Cache-Control', 'no-store');
+  try {
+    await fn(req, res);
+  } catch (err) {
+    if (!(err instanceof W.WebServerError)) throw err;
+    fail(res, err.status, err.message);
+  }
+});
+
+router.get('/weighbridge/web-accounts', wrap(async (req, res) => {
+  if (!W.isConfigured()) return res.json({ success: true, data: { configured: false, clients: [], spareDatabases: 0 } });
+  try {
+    const r = await W.list();
+    res.json({ success: true, data: { configured: true, siteUrl: W.siteUrl(), clients: r.clients, spareDatabases: r.spareDatabases } });
+  } catch (err) {
+    if (!(err instanceof W.WebServerError)) throw err;
+    fail(res, err.status, err.message);
+  }
+}));
+
+// One step for the admin: the web login, and (if wanted) a licence key with the mobile app for the same customer.
+router.post('/weighbridge/web-accounts', web(async (req, res) => {
+  const b = req.body || {};
+  const customer = text(b.customer_name, 200);
+  const code = text(b.code, 32).toLowerCase();
+  const months = intIn(b.months, 1, 60, 6);
+  if (!customer) return fail(res, 400, 'Customer name is required.');
+  if (!WEB_CODE.test(code)) return fail(res, 400, 'The client code needs 2 to 32 letters, numbers or dashes.');
+
+  const made = await W.create(code, customer, months);
+  const ip = clientIp(req);
+  const data = { code: made.code, userName: made.userName, password: made.password, expiresAt: made.expiresAtUtc, siteUrl: W.siteUrl() };
+
+  let licenseId = null;
+  if (b.mobile === true) {
+    // The account exists from here on: whatever happens next, its password must still reach the admin.
+    try {
+      const row = await queryOne(
+        `insert into weighbridge.licenses (key, customer_name, notes, max_machines, grace_days, expires_at, features)
+         values ($1, $2, $3, 1, 7, $4, $5) returning id, key`,
+        [L.generateKey(), customer, `Web account "${made.code}"`, made.expiresAtUtc, [M.MOBILE_FEATURE]],
+      );
+      licenseId = row.id;
+      data.licenseId = row.id;
+      data.licenseKey = row.key;
+    } catch (err) {
+      logger.error(`[projects] web account ${made.code} made, but its licence failed: ${err.message}`);
+      data.warning = 'The web account was created, but the licence for the mobile app was not. Create it under Licensing.';
+    }
+  }
+  await L.logActivity(req.adminUser, 'web-account-created', licenseId, `${customer} (${made.code})`, ip)
+    .catch((err) => logger.error(`[projects] could not log web account ${made.code}: ${err.message}`));
+  res.status(201).json({ success: true, data });
+}));
+
+router.post('/weighbridge/web-accounts/:code/access', web(async (req, res) => {
+  const code = String(req.params.code).toLowerCase();
+  if (!WEB_CODE.test(code)) return fail(res, 404, 'Account not found.');
+  const b = req.body || {};
+  const active = b.active === true;
+  const months = b.months ? intIn(b.months, 1, 60, 6) : null;
+  await W.setAccess(code, active, months);
+  await L.logActivity(req.adminUser, 'web-account-access', null,
+    `${code}: ${active ? 'on' : 'off'}${months ? `, ${months} months from today` : ''}`, clientIp(req));
+  res.json({ success: true });
+}));
+
+router.post('/weighbridge/web-accounts/:code/reset-password', web(async (req, res) => {
+  const code = String(req.params.code).toLowerCase();
+  if (!WEB_CODE.test(code)) return fail(res, 404, 'Account not found.');
+  const r = await W.resetPassword(code);
+  await L.logActivity(req.adminUser, 'web-password-reset', null, code, clientIp(req));
+  res.json({ success: true, data: { userName: r.userName, password: r.password } });
 }));
 
 // --------------------------------------------------- one application (by code)

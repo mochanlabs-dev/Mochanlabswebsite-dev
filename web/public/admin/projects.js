@@ -238,7 +238,9 @@
       '<div class="pj-tabs" role="tablist">' +
         '<a role="tab" class="' + (tab === 'overview' ? 'active' : '') + '" href="' + base + '">Overview</a>' +
         '<a role="tab" class="' + (tab === 'licenses' ? 'active' : '') + '" href="' + (licensing && licensing.connected ? base + '/licenses' : base + '/licenses') + '">Licensing</a>' +
-        '<span role="tab" class="soon" aria-disabled="true">Users <em>Soon</em></span>' +
+        (app.panels.some(function (p) { return p.slug === 'users' && p.connected; })
+          ? '<a role="tab" class="' + (tab === 'web' ? 'active' : '') + '" href="' + base + '/web">Web accounts</a>'
+          : '<span role="tab" class="soon" aria-disabled="true">Users <em>Soon</em></span>') +
       '</div>' +
       '<div id="tabBody">' + inner + '</div>';
     document.getElementById('editProject').addEventListener('click', function () { projectForm(app); });
@@ -533,6 +535,131 @@
 
   // ------------------------------------------------------------------- forms
 
+  // ---- accounts on the browser version of the app
+  function renderWebAccounts(code) {
+    loading();
+    getApp(code).then(function (app) {
+      return api('/' + code + '/web-accounts').then(function (d) {
+        if (location.hash !== '#/' + code + '/web') return;   // moved on while the web server was waking
+        if (!d.configured) {
+          workspace(app, 'web', emptyState('fa-plug', 'Not connected yet',
+            'To make web accounts from here, this site needs WEIGHBRIDGE_WEB_URL and WEIGHBRIDGE_WEB_OPS_KEY, and the web server needs the same key as Web__OpsKey.'),
+            [{ label: 'Web accounts' }]);
+          return;
+        }
+        var rows = d.clients.length ? d.clients.map(function (c) {
+          return '<tr data-code="' + esc(c.code) + '" data-name="' + esc(c.name) + '" data-active="' + (c.active ? '1' : '') + '">' +
+            '<td>' + esc(c.name) + '</td><td><span class="pj-key">' + esc(c.code) + '</span></td>' +
+            '<td>' + (c.usable ? '<span class="pj-chip pj-active">On</span>' : '<span class="pj-muted">' + (c.active ? 'Ended' : 'Switched off') + '</span>') + '</td>' +
+            '<td>' + (c.expiresAtUtc ? fmtDate(c.expiresAtUtc) : '&mdash;') + '</td>' +
+            '<td style="white-space:nowrap">' +
+              '<button type="button" class="btn btn-secondary" data-act="extend">Extend</button> ' +
+              '<button type="button" class="btn btn-secondary" data-act="password">New password</button> ' +
+              '<button type="button" class="btn btn-secondary" data-act="toggle">' + (c.active ? 'Switch off' : 'Switch on') + '</button>' +
+            '</td></tr>';
+        }).join('') : '<tr><td colspan="5" class="pj-none">No web accounts yet.</td></tr>';
+
+        workspace(app, 'web',
+          '<div class="pj-filters"><p class="pj-muted">' + d.spareDatabases + ' new account' + (d.spareDatabases === 1 ? '' : 's') + ' can be created. ' +
+            '<a class="pj-link" href="' + esc(d.siteUrl) + '" target="_blank" rel="noopener">Open the web version</a></p>' +
+            '<button class="btn" id="newWeb"' + (d.spareDatabases ? '' : ' disabled') + '><i class="fas fa-plus"></i> New web account</button></div>' +
+          '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Customer</th><th>Client code</th><th>Access</th><th>Until</th><th></th></tr></thead>' +
+          '<tbody id="webRows">' + rows + '</tbody></table></div>',
+          [{ label: 'Web accounts' }]);
+
+        var again = function () { renderWebAccounts(code); };
+        document.getElementById('newWeb').addEventListener('click', function () { webAccountForm(code, again); });
+        document.getElementById('webRows').addEventListener('click', function (e) {
+          var btn = e.target.closest('button[data-act]');
+          if (!btn) return;
+          var tr = btn.closest('tr');
+          var account = { code: tr.dataset.code, name: tr.dataset.name, active: tr.dataset.active === '1' };
+          webAccountAction(code, account, btn.dataset.act, again);
+        });
+      });
+    }).catch(failed);
+  }
+
+  function secretRow(label, value) {
+    return '<div class="pj-field"><label>' + esc(label) + '</label><input readonly value="' + esc(value) + '" onfocus="this.select()"></div>';
+  }
+
+  // Shown once: the web server keeps only a fingerprint of the password.
+  function showSecrets(title, lines, note) {
+    var all = lines.map(function (l) { return l[0] + ': ' + l[1]; }).join('\n');
+    modal({
+      title: title,
+      submit: 'Copy all',
+      body: '<p class="pj-muted">' + esc(note) + '</p>' + lines.map(function (l) { return secretRow(l[0], l[1]); }).join(''),
+      onSubmit: function (form) { copy(all, form.querySelector('[type="submit"]')); return true; },
+    });
+  }
+
+  function webAccountForm(code, done) {
+    modal({
+      title: 'New web account',
+      submit: 'Create account',
+      body:
+        '<div class="pj-field"><label>Customer name</label><input name="customer_name" maxlength="200" placeholder="e.g. Shri Guru Stone Crusher"></div>' +
+        '<div class="pj-field"><label>Client code</label><input name="code" maxlength="32" placeholder="e.g. shriguru"><small>The customer types this to sign in. Letters, numbers and dashes.</small></div>' +
+        '<div class="pj-field"><label>Valid for (months)</label><input name="months" type="number" min="1" max="60" value="6"></div>' +
+        '<div class="pj-field"><label><input type="checkbox" name="mobile" checked> Also make a licence key with the mobile app</label></div>' +
+        '<p class="pj-muted">This can take a minute or two if the web server was asleep.</p>',
+      onSubmit: function (form) {
+        var body = {
+          customer_name: form.customer_name.value, code: form.code.value,
+          months: form.months.value, mobile: form.mobile.checked,
+        };
+        return api('/' + code + '/web-accounts', { method: 'POST', body: body }).then(function (a) {
+          var lines = [['Website', a.siteUrl], ['Client code', a.code], ['User name', a.userName], ['Temporary password', a.password]];
+          if (a.licenseKey) lines.push(['Licence key (mobile app)', a.licenseKey]);
+          done();
+          showSecrets('Account created', lines,
+            'Copy these now: the password is not shown again.' + (a.warning ? ' ' + a.warning : '') +
+            (a.licenseKey ? ' For the phone login, open this licence under Licensing and create the mobile login.' : ''));
+        });
+      },
+    });
+  }
+
+  function webAccountAction(code, account, act, done) {
+    var base = '/' + code + '/web-accounts/' + encodeURIComponent(account.code);
+    if (act === 'password') {
+      return modal({
+        title: 'New password for ' + account.name, submit: 'Make new password',
+        body: '<p>The current password of the user <b>Admin</b> stops working and a temporary one is made.</p>',
+        onSubmit: function () {
+          return api(base + '/reset-password', { method: 'POST' }).then(function (r) {
+            showSecrets('New password', [['Client code', account.code], ['User name', r.userName], ['Temporary password', r.password]],
+              'Copy it now: it is not shown again.');
+          });
+        },
+      });
+    }
+    if (act === 'extend') {
+      return modal({
+        title: 'Extend ' + account.name, submit: 'Extend',
+        body: '<div class="pj-field"><label>Months from today</label><input name="months" type="number" min="1" max="60" value="6"></div>',
+        onSubmit: function (form) {
+          return api(base + '/access', { method: 'POST', body: { active: true, months: form.months.value } })
+            .then(function () { toast('Access extended.'); done(); });
+        },
+      });
+    }
+    return modal({
+      title: (account.active ? 'Switch off ' : 'Switch on ') + account.name,
+      submit: account.active ? 'Switch off' : 'Switch on',
+      danger: account.active,
+      body: '<p>' + (account.active
+        ? 'Nobody at this customer will be able to use the web version until it is switched on again. Their data is kept.'
+        : 'The customer can sign in again, if the end date has not passed.') + '</p>',
+      onSubmit: function () {
+        return api(base + '/access', { method: 'POST', body: { active: !account.active } })
+          .then(function () { toast('Saved.'); done(); });
+      },
+    });
+  }
+
   function licenseForm(code, l, done) {
     var editing = !!l;
     modal({
@@ -650,6 +777,7 @@
     window.scrollTo(0, 0);
     if (parts.length === 0) return renderHub();
     if (parts.length === 1) return renderOverview(parts[0]);
+    if (parts[1] === 'web' && parts.length === 2) return renderWebAccounts(parts[0]);
     if (parts[1] === 'licenses' && parts.length === 2) return renderLicenses(parts[0]);
     if (parts[1] === 'licenses' && parts.length === 3) return renderLicense(parts[0], parts[2], created);
     location.hash = '#/' + parts[0];
