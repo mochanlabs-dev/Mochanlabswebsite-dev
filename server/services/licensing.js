@@ -245,7 +245,7 @@ function checkIcon(dataUrl) {
 
 // Only Weighbridge is wired up so far; new applications get the same panels,
 // shown as "not connected yet" until their code is added here.
-const CONNECTED = { weighbridge: { licenses: true } };
+const CONNECTED = { weighbridge: { licenses: true, users: true } };
 const isConnected = (code) => code in CONNECTED;
 
 function panelsFor(code) {
@@ -255,7 +255,7 @@ function panelsFor(code) {
       slug: 'licenses', name: 'Licensing', connected: Boolean(c.licenses),
       description: 'Issue, extend and revoke licenses, see which computers they run on and when each last checked in.',
     },
-    { slug: 'users', name: 'Users', connected: false, description: 'People who can sign in to this application.' },
+    { slug: 'users', name: 'Users', connected: Boolean(c.users), description: 'People who can sign in to this application.' },
   ];
 }
 

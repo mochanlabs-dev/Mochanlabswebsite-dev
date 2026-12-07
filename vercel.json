@@ -5,7 +5,7 @@
   "outputDirectory": "web/out",
   "functions": {
     "api/index.js": {
-      "maxDuration": 30,
+      "maxDuration": 180,
       "includeFiles": "server/**"
     }
   },
