@@ -36,6 +36,7 @@ module.exports = {
   WebServerError,
   list: () => call('/clients'),
   create: (code, name, months) => call('/clients', 'POST', { code, name, months }),
-  setAccess: (code, active, months) => call(`/clients/${encodeURIComponent(code)}/access`, 'POST', { active, months }),
+  // expiresAtUtc is the exact end date; a web server from before it was added uses the whole months instead.
+  setAccess: (code, active, months, expiresAtUtc) => call(`/clients/${encodeURIComponent(code)}/access`, 'POST', { active, months, expiresAtUtc }),
   resetPassword: (code) => call(`/clients/${encodeURIComponent(code)}/reset-password`, 'POST'),
 };

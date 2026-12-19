@@ -72,15 +72,21 @@ function parseEntitlement(b) {
   return null;
 }
 
+// Both lookups share one shape. `column` is a fixed name from this file, never input.
+const licenceBy = (column, value) => queryOne(
+  `select l.license_id as id, c.client_name as customer_name, l.expires_at, l.revoked_at, l.features
+     from clms.product_licenses l join clms.clients c using (client_id)
+    where ${column} = $1`, [value]);
+
 // ---- login ----------------------------------------------------------------------------------------------------
 
-// All mobile attempts share portal.login_attempts with the admin login, told apart by the 'mobile:' prefix.
+// All mobile attempts share clms.login_attempts with the admin login, told apart by the 'mobile:' prefix.
 async function tooManyMobileAttempts(username, ip) {
   const row = await queryOne(
     `select
        count(*) filter (where ip = $1)::int       as by_ip,
        count(*) filter (where username = $2)::int as by_user
-     from portal.login_attempts
+     from clms.login_attempts
      where success = false and username like 'mobile:%' and at > now() - interval '15 minutes'`,
     [ip, `mobile:${username.toLowerCase()}`],
   );
@@ -88,7 +94,7 @@ async function tooManyMobileAttempts(username, ip) {
 }
 
 const recordMobileAttempt = (username, ip, success) =>
-  query('insert into portal.login_attempts (username, ip, success) values ($1, $2, $3)', [`mobile:${username.toLowerCase()}`, ip, success]);
+  query('insert into clms.login_attempts (username, ip, success) values ($1, $2, $3)', [`mobile:${username.toLowerCase()}`, ip, success]);
 
 /** Resolves to { ok: true, licenseId, customerName, expiresAt } or { ok: false, reason }. */
 async function mobileLogin(body) {
@@ -96,7 +102,7 @@ async function mobileLogin(body) {
   const ip = body.ip || 'unknown';
   if (await tooManyMobileAttempts(username, ip)) return { ok: false, reason: 'too-many-attempts' };
 
-  const account = await queryOne('select * from weighbridge.mobile_accounts where lower(username) = lower($1)', [username]);
+  const account = await queryOne('select * from clms.mobile_accounts where lower(username) = lower($1)', [username]);
   const passOk = await bcrypt.compare(normalizePassword(body.password), account ? account.password_hash : await getDummyHash());
   if (!account || !passOk) {
     await recordMobileAttempt(username, ip, false);
@@ -106,13 +112,13 @@ async function mobileLogin(body) {
 
   // The password was right, so it is now safe to say what is wrong with the account or licence.
   if (account.disabled_at) return { ok: false, reason: 'account-disabled' };
-  const license = await queryOne('select * from weighbridge.licenses where id = $1', [account.license_id]);
+  const license = await licenceBy('l.license_id', account.license_id);
   if (!license) return { ok: false, reason: 'bad-credentials' };
   if (license.revoked_at) return { ok: false, reason: 'license-revoked' };
   if (license.expires_at.getTime() <= Date.now()) return { ok: false, reason: 'license-expired' };
   if (!license.features.includes(MOBILE_FEATURE)) return { ok: false, reason: 'mobile-not-enabled' };
 
-  await query('update weighbridge.mobile_accounts set last_login_at = now() where license_id = $1', [account.license_id]);
+  await query('update clms.mobile_accounts set last_login_at = now() where license_id = $1', [account.license_id]);
   return { ok: true, licenseId: license.id, customerName: license.customer_name, expiresAt: license.expires_at.toISOString() };
 }
 
@@ -131,26 +137,26 @@ async function getEntitlement(body) {
   let machineId = null;
 
   if (body.licenseId) {
-    license = await queryOne('select * from weighbridge.licenses where id = $1', [body.licenseId]);
+    license = await licenceBy('l.license_id', body.licenseId);
   } else {
     const ip = body.ip || 'unknown';
     const recent = await queryOne(
-      `select count(*)::int as n from weighbridge.activity_log
-       where action = 'invalid-key' and ip = $1 and at > now() - interval '10 minutes'`, [ip]);
+      `select count(*)::int as n from clms.activity_logs
+       where event_code = 'LICENSE_VALIDATION_FAILED' and ip_address = $1 and occurred_at > now() - interval '10 minutes'`, [ip]);
     if ((recent ? recent.n : 0) >= INVALID_KEY_LIMIT) return 'too-many-attempts';
 
     const key = normalizeKey(body.licenseKey);
-    license = await queryOne('select * from weighbridge.licenses where key = $1', [key]);
-    if (!license) await logActivity('mobile', 'invalid-key', null, `Unknown key starting ${key.slice(0, 7)} (mobile enrol)`, ip);
+    license = await licenceBy('l.license_key', key);
+    if (!license) await logActivity('mobile', 'LICENSE_VALIDATION_FAILED', null, `Unknown key starting ${key.slice(0, 7)} (mobile enrol)`, ip);
     machineId = body.machineId;
   }
   if (!license) return { ...NOT_FOUND };
 
-  const account = await queryOne('select disabled_at from weighbridge.mobile_accounts where license_id = $1', [license.id]);
+  const account = await queryOne('select disabled_at from clms.mobile_accounts where license_id = $1', [license.id]);
   let machineActive = null;
   if (machineId !== null) {
     const m = await queryOne(
-      'select id from weighbridge.activations where license_id = $1 and machine_id = $2 and deactivated_at is null', [license.id, machineId]);
+      'select activation_id from clms.license_activations where license_id = $1 and machine_id = $2 and deactivated_at is null', [license.id, machineId]);
     machineActive = m !== null;
   }
 

@@ -19,7 +19,7 @@ function connect() {
 
 // The licensing routes use Postgres only. They must keep answering the installed apps even
 // if MongoDB is down, so MongoDB is connected only for the other routes.
-const needsMongo = (url) => !/^\/api\/(v1|projects)(\/|\?|$)/.test(url || '');
+const needsMongo = (url) => !/^\/api\/(v1|clms)(\/|\?|$)/.test(url || '');
 
 module.exports = async (req, res) => {
   try {

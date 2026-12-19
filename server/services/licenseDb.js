@@ -1,5 +1,5 @@
 // Postgres (Neon) connection for the licensing module. One small pool per server
-// instance; every query names its schema (portal.apps, weighbridge.licenses ...),
+// instance; every query names its schema (clms.clients, clms.product_licenses ...),
 // so nothing depends on search_path, which poolers tend to strip.
 const { Pool } = require('pg');
 
@@ -7,9 +7,10 @@ let pool = null;
 
 function getPool() {
   if (!pool) {
-    if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not set.');
+    const url = process.env.CLMS_DATABASE_URL || process.env.DATABASE_URL;
+    if (!url) throw new Error('CLMS_DATABASE_URL is not set.');
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: url,
       max: 3,
       idleTimeoutMillis: 10000,
       // Neon requires TLS. DATABASE_SSL=disable is for a throwaway local database only.

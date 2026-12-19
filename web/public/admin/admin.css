@@ -322,7 +322,7 @@ tr:hover td { background: var(--surface) !important; }
 }
 
 /* =====================================================================
-   Projects (registry + licensing). Prefix: pj-
+   CLMS (licences, clients, products). Prefix: pj-
    ===================================================================== */
 #view { max-width: 1200px; }
 .pj-head, .pj-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
@@ -514,3 +514,10 @@ tr:hover td { background: var(--surface) !important; }
 .pj-check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
 .pj-mobile-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .pj-mono { font-family: ui-monospace, Consolas, monospace; font-size: 16px; font-weight: 600; letter-spacing: .04em; user-select: all; }
+.pj-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+#view .pj-tools select { min-height: 36px; padding: 6px 10px !important; width: 210px !important; }
+.pj-table .pj-key { white-space: nowrap; }
+.pj-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.pj-field label.pj-check { display: inline-flex; }
+.pj-tabs { overflow-x: auto; overflow-y: hidden; }
+.pj-card > .pj-facts { margin: 0; padding: 18px 22px; border-top: 0; }

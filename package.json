@@ -6,8 +6,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "test:licence": "node --test server/test/licence-mobile.test.js",
-    "db:licence-mobile": "node server/scripts/apply-licensing-mobile.js"
+    "test:licence": "node --test server/test/clms.test.js",
+    "db:clms": "node server/scripts/migrate-to-clms.js"
   },
   "dependencies": {
     "@sendgrid/mail": "^8.1.0",
