@@ -78,6 +78,9 @@ on conflict (product_code) do nothing;
 -- Keys issued earlier (WB-..., OD-...) stay exactly as they are.
 alter table clms.products drop column if exists key_prefix;
 
+-- A product code can be changed. Apps installed earlier keep asking with the old code, so the old ones are remembered.
+alter table clms.products add column if not exists previous_codes text[] not null default '{}';
+
 create table if not exists clms.clients (
   client_id     uuid primary key default gen_random_uuid(),
   client_code   varchar(50) not null unique,

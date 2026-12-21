@@ -154,6 +154,8 @@ test('copy keeps ids and keys, merges clients by name, links old web accounts, a
   assert.deepEqual(rows.map((r) => r.license_id), [LEGACY_LICENCE, LEGACY_WEB]);
   assert.deepEqual([rows[0].has_desktop, rows[0].web_code, rows[0].features], [true, null, ['mobile']]);
   assert.deepEqual([rows[1].has_desktop, rows[1].web_code], [false, 'oldweb']);
+  // The client of an old web account takes its code, so desktop and web share one.
+  assert.equal((await db.query("select c.client_code from clms.clients c join clms.product_licenses l using (client_id) where l.web_code = 'oldweb'")).rows[0].client_code, 'oldweb');
   assert.equal(rows[0].client_id, rows[1].client_id);
 });
 
@@ -182,8 +184,9 @@ test('admin only, and a licence needs a product, a client and something to cover
 });
 
 test('a web licence makes the login and keeps the web server in step', { skip }, async () => {
-  const licence = await newLicence({ client_name: 'Web Co', desktop: false, web: true, web_code: 'webco', mobile: true });
+  const licence = await newLicence({ client_name: 'Web Co', client_code: 'webco', desktop: false, web: true, mobile: true });
   assert.equal(licence.web_code, 'webco');
+  assert.equal(licence.client_code, 'webco');
   assert.equal(licence.webLogin.password, 'temp-pass');
   assert.equal(licence.warning, null);
   const access = () => web.calls.filter((c) => c[1] === '/clients/webco/access').at(-1)[2];
@@ -211,15 +214,21 @@ test('a web licence makes the login and keeps the web server in step', { skip },
   assert.equal(access().active, false);
 
   assert.equal((await admin(`/licenses/${licence.id}/web/password`)).json.data.password, 'temp-pass-2');
-  const other = await newLicence({ client_name: 'Other Co' });
-  assert.equal((await admin(`/licenses/${other.id}/web`, { code: 'webco' })).status, 409);
+  // One client, one web login: a second licence of the same client cannot make another. Nor can another client take the code.
+  const second = await newLicence({ client_name: 'Web Co' });
+  assert.equal((await admin(`/licenses/${second.id}/web`, {})).status, 409);
+  assert.equal((await admin('/clients', { client_name: 'Other Co', client_code: 'WEBCO' })).status, 409);
+  const webCo = (await get('/clients')).json.data.find((c) => c.client_name === 'Web Co');
+  assert.equal(webCo.web_logins, 1);
+  assert.equal((await admin(`/clients/${webCo.client_id}`, { client_name: 'Web Co', client_code: 'changed' }, 'PUT')).status, 409);
 });
 
 test('a web login that cannot be made leaves the licence and says so', { skip }, async () => {
   web.down = true;
-  const licence = await newLicence({ client_name: 'Down Co', web: true, web_code: 'downco' });
+  const licence = await newLicence({ client_name: 'Down Co', web: true });
   web.down = false;
   assert.equal(licence.web_code, null);
+  assert.equal(licence.client_code, 'down-co'); // made from the name
   assert.equal(licence.webLogin, null);
   assert.match(licence.warning, /web login was not/);
 });
@@ -274,4 +283,26 @@ test('clients and products can be added; duplicates are refused; admin actions a
   const audit = (await db.query(`select action_code from clms.audit_logs`)).rows.map((r) => r.action_code);
   for (const a of ['LICENSE_CREATED', 'CLIENT_CREATED', 'PRODUCT_CREATED', 'WEB_ACCOUNT_CREATED']) assert.ok(audit.includes(a), a);
   assert.ok(!audit.includes('ACTIVATION_SUCCESS'), 'what the apps do is activity, not audit');
+});
+
+// ------------------------------------------------------------------ product code changes
+
+test('a product code can change: old keys and installed apps carry on, new keys use the new code', { skip }, async () => {
+  const id = await productId('ODTS');
+  const old = await newLicence({ product_id: id, client_name: 'Rename Co' });
+  assert.ok(old.key.startsWith('ODTS-'));
+  assert.equal((await admin(`/products/${id}`, { product_name: 'Order Dispatch Tracking System', product_code: 'wbms' }, 'PUT')).status, 409);
+  assert.equal((await admin(`/products/${id}`, { product_name: 'Order Dispatch Tracking System', product_code: 'X' }, 'PUT')).status, 400);
+  assert.equal((await admin(`/products/${id}`, { product_name: 'Order Dispatch Tracking System', product_code: 'dispatch' }, 'PUT')).status, 200);
+
+  const fresh = await newLicence({ product_id: id, client_name: 'Rename Co' });
+  assert.ok(fresh.key.startsWith('DISPATCH-'), fresh.key);
+  // The key made before the change, and an app that still says ODTS, both still work. So does the new code.
+  assert.equal((await appCall('activate', old.key, 'machine-rename-1', 'ODTS')).valid, true);
+  assert.equal((await appCall('check', old.key, 'machine-rename-1', 'DISPATCH')).valid, true);
+  assert.equal((await appCall('activate', fresh.key, 'machine-rename-2', 'DISPATCH')).valid, true);
+  // The old code is taken: no other product may claim it.
+  assert.equal((await admin('/products', { product_code: 'ODTS', product_name: 'Impostor' })).status, 409);
+  // A Weighbridge key is still refused by another product's code.
+  assert.equal((await appCall('check', old.key, 'machine-rename-1', 'WBMS')).reason, 'invalid-key');
 });

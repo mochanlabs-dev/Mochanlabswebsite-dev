@@ -306,6 +306,9 @@
     return function (data) { if (data && data.warning) toast(data.warning, 'error'); else toast(message); };
   }
 
+  /** The suggestion shown for a new client's code: the name in lowercase with dashes. */
+  function codeFrom(name) { return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28).replace(/-+$/, ''); }
+
   function newLicenseForm() {
     Promise.all([api('/products'), api('/clients')]).then(function (res) {
       var products = res[0].filter(function (p) { return p.product_status === 'active'; });
@@ -320,8 +323,8 @@
             '<label class="pj-check"><input type="checkbox" name="desktop" checked> Desktop app</label>' +
             '<label class="pj-check"><input type="checkbox" name="web"> Web version</label>' +
             '<label class="pj-check"><input type="checkbox" name="mobile"> Mobile app</label></div></div>' +
-          '<div class="pj-field" id="webCodeField" hidden><label>Client code for the web sign-in</label><input name="web_code" maxlength="32" placeholder="e.g. shriguru">' +
-            '<small>The customer types this to sign in. Creating the login can take a minute or two if the web server was asleep.</small></div>' +
+          '<div class="pj-field"><label>Client code</label><input name="client_code" maxlength="32" placeholder="e.g. shriguru" autocomplete="off">' +
+            '<small id="codeHint">One code for this client in every product. The customer types it to sign in on the web.</small></div>' +
           '<div class="pj-cols">' +
             '<div class="pj-field"><label>Computers allowed</label><input name="max_machines" type="number" min="1" max="50" value="1"></div>' +
             '<div class="pj-field"><label>Offline grace (days)</label><input name="grace_days" type="number" min="1" max="60" value="7"></div>' +
@@ -333,20 +336,30 @@
           var sync = function () {
             // Only Weighbridge has a browser version and a phone app.
             var p = products.filter(function (x) { return x.product_id === productSelect.value; })[0];
-            var isWbms = !!p && p.product_code === 'WBMS';
+            var isWbms = !!p && p.is_weighbridge;
             [web, form.elements.mobile].forEach(function (box) { box.disabled = !isWbms; if (!isWbms) box.checked = false; });
             form.querySelector('#webCodeField').hidden = !web.checked;
           };
           web.addEventListener('change', sync);
           productSelect.addEventListener('change', sync);
           sync();
+          // A client already in the list keeps its code. A new name gets a suggested one that can be edited.
+          var nameInput = form.elements.client_name, codeInput = form.elements.client_code, typed = false;
+          codeInput.addEventListener('input', function () { typed = true; });
+          nameInput.addEventListener('input', function () {
+            var known = clients.filter(function (c) { return c.client_name.toLowerCase() === nameInput.value.trim().toLowerCase(); })[0];
+            if (known) { codeInput.value = known.client_code; codeInput.disabled = true; form.querySelector('#codeHint').textContent = 'This client already has this code.'; return; }
+            codeInput.disabled = false;
+            form.querySelector('#codeHint').textContent = 'One code for this client in every product. The customer types it to sign in on the web.';
+            if (!typed) codeInput.value = codeFrom(nameInput.value);
+          });
         },
         onSubmit: function (form) {
           var p = planData(form);
           return api('/licenses', { method: 'POST', body: {
             product_id: form.elements.product_id.value, client_name: form.elements.client_name.value,
             desktop: form.elements.desktop.checked, web: form.elements.web.checked, mobile: form.elements.mobile.checked,
-            web_code: form.elements.web_code.value, max_machines: form.elements.max_machines.value, grace_days: form.elements.grace_days.value,
+            client_code: form.elements.client_code.disabled ? '' : form.elements.client_code.value, max_machines: form.elements.max_machines.value, grace_days: form.elements.grace_days.value,
             notes: form.elements.notes.value, plan: p.plan, custom_date: p.custom_date,
           } }).then(function (created) {
             location.hash = '#/licenses/' + created.id + '?created=1';
@@ -367,10 +380,10 @@
         '<div><dt>Sign-in</dt><dd>' + (l.status === 'revoked' || l.status === 'expired' ? 'Blocked' : 'Allowed until ' + fmtDate(l.expires_at)) + '</dd></div></dl>' +
         '<div class="pj-pad pj-mobile-actions"><button type="button" class="btn btn-secondary" id="webPassword"><i class="fas fa-key"></i> New password</button>' +
         '<button type="button" class="btn btn-secondary" id="webSync"><i class="fas fa-rotate"></i> Sync now</button></div>';
-    } else if (l.product_code !== 'WBMS') {
+    } else if (!l.is_weighbridge) {
       return '';
     } else {
-      body = '<p class="pj-text pj-pad">No browser login. Making one lets this client sign in on the web version until the license ends.</p>' +
+      body = '<p class="pj-text pj-pad">No browser login. Making one lets this client sign in on the web version with the client code <b>' + esc(l.client_code) + '</b> until the license ends.</p>' +
         '<div class="pj-pad pj-mobile-actions"><button type="button" class="btn" id="webCreate"><i class="fas fa-globe"></i> Create web login</button>' +
         '<button type="button" class="btn btn-secondary" id="webLink">Link an existing account</button></div>';
     }
@@ -383,9 +396,9 @@
     on('webCreate', function () {
       modal({
         title: 'Create the web login', submit: 'Create login',
-        body: '<div class="pj-field"><label>Client code</label><input name="code" maxlength="32" placeholder="e.g. shriguru"><small>Letters, numbers and dashes. This can take a minute or two if the web server was asleep.</small></div>',
-        onSubmit: function (form) {
-          return api(base, { method: 'POST', body: { code: form.elements.code.value } }).then(function (w) { again(); showWebLogin(w); });
+        body: '<p class="pj-text">The login is made for the client code <b>' + esc(l.client_code) + '</b>. This can take a minute or two if the web server was asleep.</p>',
+        onSubmit: function () {
+          return api(base, { method: 'POST', body: {} }).then(function (w) { again(); showWebLogin(w); });
         },
       });
     });
@@ -449,7 +462,7 @@
         '<button type="button" class="btn btn-secondary" id="mobileReset"><i class="fas fa-key"></i> Reset password</button>' +
         '<button type="button" class="btn btn-secondary" id="mobileToggle">' + (mob.disabled_at ? 'Enable login' : 'Disable login') + '</button>' +
         '<button type="button" class="btn btn-danger" id="mobileDelete"><i class="fas fa-trash"></i> Delete login</button></div>';
-      var mobileCard = l.product_code !== 'WBMS' ? '' :
+      var mobileCard = !l.is_weighbridge ? '' :
         '<section class="pj-card"><div class="pj-card-head"><h3>Mobile app</h3>' +
         '<label class="pj-check"><input type="checkbox" id="mobileOn"' + (mobileOn ? ' checked' : '') + '> Turned on for this license</label></div>' + mobileBody + '</section>';
 
@@ -466,6 +479,7 @@
             '</div></div>' +
           '<dl class="pj-facts">' +
             '<div><dt>Client</dt><dd>' + esc(l.client_name) + '</dd></div>' +
+            '<div><dt>Client code</dt><dd><span class="pj-mono">' + esc(l.client_code) + '</span></dd></div>' +
             '<div><dt>Covers</dt><dd>' + covers(l) + '</dd></div>' +
             '<div><dt>Expires</dt><dd>' + fmtDate(l.expires_at) + '<small>' + (left > 0 ? left + ' day' + (left === 1 ? '' : 's') + ' left' : 'Already expired') + '</small></dd></div>' +
             '<div><dt>Computers</dt><dd>' + d.machines.filter(function (m) { return !m.deactivated_at; }).length + ' of ' + l.max_machines + '</dd></div>' +
@@ -584,13 +598,14 @@
     load(api('/clients'), function (rows) {
       page('clients',
         '<div class="pj-bar"><h2>Clients</h2><button class="btn btn-secondary" id="newClient"><i class="fas fa-plus"></i> New client</button></div>' +
-        '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Client</th><th>Phone</th><th>Email</th><th>GST number</th><th>Licenses</th><th></th></tr></thead><tbody id="rows">' +
+        '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Client</th><th>Client code</th><th>Phone</th><th>Email</th><th>GST number</th><th>Licenses</th><th></th></tr></thead><tbody id="rows">' +
         (rows.length ? rows.map(function (c, i) {
           return '<tr><td><b>' + esc(c.client_name) + '</b>' + (c.client_status === 'inactive' ? '<small>Inactive</small>' : '') + '</td>' +
+            '<td><span class="pj-mono">' + esc(c.client_code) + '</span></td>' +
             '<td>' + esc(c.phone || '-') + '</td><td>' + esc(c.email || '-') + '</td><td>' + esc(c.gst_number || '-') + '</td>' +
             '<td>' + (c.licenses ? '<a class="pj-link" href="#/licenses" data-find="' + esc(c.client_name) + '">' + c.in_force + ' in force of ' + c.licenses + '</a>' : '<span class="pj-muted">None</span>') + '</td>' +
             '<td class="pj-right"><button type="button" class="btn btn-secondary pj-sm" data-edit="' + i + '">Edit</button></td></tr>';
-        }).join('') : '<tr><td colspan="6" class="pj-none">No clients yet.</td></tr>') + '</tbody></table></div>');
+        }).join('') : '<tr><td colspan="7" class="pj-none">No clients yet.</td></tr>') + '</tbody></table></div>');
       document.getElementById('newClient').addEventListener('click', function () { clientForm(null); });
       document.getElementById('rows').addEventListener('click', function (e) {
         var find = e.target.closest('[data-find]');
@@ -610,12 +625,15 @@
     };
     modal({
       title: c ? 'Edit client' : 'New client', submit: c ? 'Save changes' : 'Add client',
-      body: field('Client name', 'client_name', 255) + '<div class="pj-cols">' + field('Mobile number', 'phone', 10, 'tel', '10 digits') + field('Email', 'email', 255, 'email', 'name@example.com') + '</div>' +
+      body: field('Client name', 'client_name', 255) +
+        '<div class="pj-field"><label>Client code</label><input name="client_code" maxlength="32" value="' + esc(v.client_code || '') + '" placeholder="e.g. shriguru"' + (c && c.web_logins ? ' disabled' : '') + ' autocomplete="off">' +
+          '<small class="pj-hint">' + (c && c.web_logins ? 'Fixed, because this client already has a web login under it.' : (c ? 'One code for desktop and web. It can be changed until a web login is made.' : 'One code for desktop and web. Leave empty to make one from the name.')) + '</small></div>' +
+        '<div class="pj-cols">' + field('Mobile number', 'phone', 10, 'tel', '10 digits') + field('Email', 'email', 255, 'email', 'name@example.com') + '</div>' +
         field('GST number', 'gst_number', 15) + field('Address', 'address', 500) +
         (c ? '<div class="pj-field"><label>Status</label><select name="client_status"><option value="active">Active</option><option value="inactive"' + (v.client_status === 'inactive' ? ' selected' : '') + '>Inactive</option></select></div>' : ''),
       onSubmit: function (form) {
         var body = {};
-        ['client_name', 'phone', 'email', 'gst_number', 'address', 'client_status'].forEach(function (n) { if (form.elements[n]) body[n] = form.elements[n].value; });
+        ['client_name', 'client_code', 'phone', 'email', 'gst_number', 'address', 'client_status'].forEach(function (n) { if (form.elements[n]) body[n] = form.elements[n].value; });
         return api(c ? '/clients/' + c.client_id : '/clients', { method: c ? 'PUT' : 'POST', body: body })
           .then(function () { toast('Saved.'); renderClients(); });
       },
@@ -649,8 +667,8 @@
       title: p ? 'Edit product' : 'New product', submit: p ? 'Save changes' : 'Add product',
       body: '<div class="pj-field"><label>Product name</label><input name="product_name" maxlength="255" value="' + esc(v.product_name || '') + '" placeholder="e.g. School Management System"></div>' +
         '<div class="pj-cols">' +
-          '<div class="pj-field"><label>Product code</label><input name="product_code" maxlength="20" value="' + esc(v.product_code || '') + '"' + (p ? ' disabled' : ' placeholder="e.g. SCMS" style="text-transform:uppercase"') + '>' +
-            '<small class="pj-hint">' + (p ? 'Fixed, because it starts every license key for this product.' : 'Letters and numbers. License keys will start with it, e.g. SCMS-XXXX-XXXX-XXXX-XXXX.') + '</small></div>' +
+          '<div class="pj-field"><label>Product code</label><input name="product_code" maxlength="20" value="' + esc(v.product_code || '') + '"' + ' placeholder="e.g. SCMS" style="text-transform:uppercase">' +
+            '<small class="pj-hint">' + (p ? 'Changing it only affects new license keys. Keys already issued, and apps already installed, keep working.' : 'Letters and numbers. License keys will start with it, e.g. SCMS-XXXX-XXXX-XXXX-XXXX.') + '</small></div>' +
         '</div>' +
         '<div class="pj-field"><label>Description</label><textarea name="product_desc" rows="2" maxlength="500">' + esc(v.product_desc || '') + '</textarea></div>' +
         (p ? '<div class="pj-field"><label>Status</label><select name="product_status"><option value="active">Active</option><option value="inactive"' + (v.product_status === 'inactive' ? ' selected' : '') + '>Inactive</option></select></div>' : ''),

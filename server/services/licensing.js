@@ -151,8 +151,8 @@ async function processRequest(kind, body, ip) {
     `select l.license_id as id, c.client_name as customer_name, l.expires_at, l.revoked_at, l.grace_days, l.max_machines,
             l.features, l.has_desktop, l.web_code
        from clms.product_licenses l join clms.clients c using (client_id) join clms.products p using (product_id)
-      where l.license_key = $1 and p.product_code = $2`,
-    [key, body.productCode],
+      where l.license_key = $1 and (p.product_code = $2 or $2 = any(p.previous_codes))`,
+    [key, String(body.productCode).toUpperCase()],
   );
   // A licence covers installed computers, the web client it is linked to, or both.
   const covered = license && (license.has_desktop || (license.web_code && body.machineId === webMachineId(license.web_code)));

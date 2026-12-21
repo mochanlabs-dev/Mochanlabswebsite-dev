@@ -38,7 +38,8 @@ const wrap = (fn) => (req, res) => fn(req, res).catch((err) => {
 const SELECT_LICENCES = `
   select l.license_id as id, l.license_key as key, l.license_name, l.notes, l.max_machines, l.grace_days, l.expires_at,
          l.revoked_at, l.created_at, l.has_desktop, l.web_code, l.features,
-         c.client_id, c.client_name, p.product_id, p.product_code, p.product_name,
+         c.client_id, c.client_name, c.client_code, p.product_id, p.product_code, p.product_name,
+         (p.product_code = 'WBMS' or 'WBMS' = any(p.previous_codes)) as is_weighbridge,
          coalesce(a.active_count, 0)::int as active_count, a.last_seen
     from clms.product_licenses l
     join clms.clients c using (client_id)
@@ -93,13 +94,13 @@ async function syncWeb(licence) {
 }
 
 /** Makes a browser login for a licence and links the two. Returns what the admin must copy, or throws. */
-async function createWebLogin(req, licence, rawCode) {
-  const code = text(rawCode, 32).toLowerCase();
+async function createWebLogin(req, licence) {
+  const code = String(licence.client_code || '').toLowerCase();
   if (!W.isConfigured()) throw new W.WebServerError(NOT_SET_UP, 503);
-  if (!WEB_CODE.test(code)) throw new W.WebServerError('The client code needs 2 to 32 letters, numbers or dashes.', 400);
+  if (!WEB_CODE.test(code)) throw new W.WebServerError(`The client code "${code}" cannot be used for a web sign-in. ${CODE_RULE}`, 400);
   if (licence.expires_at.getTime() <= Date.now() || licence.revoked_at) throw new W.WebServerError('This license is not in force.', 400);
   if (await queryOne('select 1 from clms.product_licenses where web_code = $1', [code])) {
-    throw new W.WebServerError(`Another license already uses the client code "${code}".`, 409);
+    throw new W.WebServerError(`This client already has a web login (client code "${code}"), on another license.`, 409);
   }
   const made = await W.create(code, licence.client_name, monthsLeft(licence.expires_at));
   await query('update clms.product_licenses set web_code = $2, updated_at = now() where license_id = $1', [licence.id, made.code]);
@@ -124,12 +125,18 @@ router.post('/licenses/:id/web', forLicence(async (req, res, licence) => {
   if (licence.web_code) return fail(res, 409, 'This license already has a web login.');
   res.set('Cache-Control', 'no-store');
   const b = req.body || {};
-  if (b.existing !== true) return ok(res, await createWebLogin(req, licence, b.code), 201);
+  if (b.existing !== true) return ok(res, await createWebLogin(req, licence), 201);
 
   if (!W.isConfigured()) return fail(res, 503, NOT_SET_UP);
   const code = text(b.code, 32).toLowerCase();
   if (!(await W.list()).clients.some((c) => c.code === code)) return fail(res, 404, 'There is no web account with that code.');
   if (await queryOne('select 1 from clms.product_licenses where web_code = $1', [code])) return fail(res, 409, 'That web account already has a license.');
+  if (code !== licence.client_code) {
+    // The account keeps its code, so the client takes it over, as long as nothing else uses either code.
+    if (await queryOne('select 1 from clms.product_licenses where client_id = $1 and web_code is not null', [licence.client_id])) return fail(res, 409, 'This client already has a web login.');
+    if (await queryOne('select 1 from clms.clients where lower(client_code) = $1', [code])) return fail(res, 409, `The client code "${code}" belongs to another client.`);
+    await query('update clms.clients set client_code = $2, updated_at = now() where client_id = $1', [licence.client_id, code]);
+  }
   await query('update clms.product_licenses set web_code = $2, updated_at = now() where license_id = $1', [licence.id, code]);
   await log(req, 'WEB_ACCOUNT_LINKED', licence.id, code);
   return ok(res, { code, warning: await syncWeb({ ...licence, web_code: code }) });
@@ -188,8 +195,8 @@ router.post('/licenses', wrap(async (req, res) => {
   if (!desktop && !web) return fail(res, 400, 'Tick Desktop, Web or both.');
   const expiry = L.expiryFrom(b, new Date());
   if (expiry.error) return fail(res, 400, expiry.error);
-  const webCode = text(b.web_code, 32).toLowerCase();
-  if (web && !WEB_CODE.test(webCode)) return fail(res, 400, 'The client code needs 2 to 32 letters, numbers or dashes.');
+  const newCode = text(b.client_code, 32).toLowerCase();
+  if (newCode && !WEB_CODE.test(newCode)) return fail(res, 400, CODE_RULE);
 
   let client;
   if (b.client_id) {
@@ -198,8 +205,12 @@ router.post('/licenses', wrap(async (req, res) => {
   } else {
     const name = text(b.client_name, 255);
     if (!name) return fail(res, 400, 'Client name is required.');
-    client = await findOrCreateClient(req, name);
+    if (newCode && await queryOne('select 1 from clms.clients where lower(client_name) <> lower($1) and lower(client_code) = $2', [name, newCode])) {
+      return fail(res, 409, `The client code "${newCode}" belongs to another client.`);
+    }
+    client = await findOrCreateClient(req, name, newCode);
   }
+  if (web && !WEB_CODE.test(client.client_code)) return fail(res, 400, `The client code "${client.client_code}" cannot be used for a web sign-in. ${CODE_RULE} Change it on the Clients tab first.`);
 
   const row = await queryOne(
     `insert into clms.product_licenses (license_key, client_id, product_id, notes, max_machines, grace_days, expires_at, has_desktop, features)
@@ -214,7 +225,7 @@ router.post('/licenses', wrap(async (req, res) => {
   if (web) {
     // The licence exists from here on, so a failing web server must not look like a failed licence.
     try {
-      webLogin = await createWebLogin(req, licence, webCode);
+      webLogin = await createWebLogin(req, licence);
     } catch (err) {
       if (!(err instanceof W.WebServerError)) logger.error(`[clms] web login for licence ${licence.id} failed: ${err.message}`);
       warning = `The license was created, but the web login was not: ${err instanceof W.WebServerError ? err.message : 'something went wrong.'}`;
@@ -341,7 +352,10 @@ router.delete('/licenses/:id/mobile', forLicence(async (req, res, licence) => {
 
 // --------------------------------------------------------------------- clients
 
+const CODE_RULE = 'Use 2 to 32 lowercase letters, numbers or dashes.';
+
 const clientFields = (b) => ({
+  code: text(b.client_code, 32).toLowerCase(),
   name: text(b.client_name, 255), phone: text(b.phone, 30).replace(/[\s-]/g, '') || null, email: text(b.email, 255) || null,
   gst: text(b.gst_number, 15).toUpperCase() || null, address: text(b.address, 500) || null,
   status: b.client_status === 'inactive' ? 'inactive' : 'active',
@@ -355,23 +369,32 @@ function clientProblem(f) {
 }
 
 /** Typing an existing client's name again must not make a second client. */
-async function findOrCreateClient(req, name) {
+async function findOrCreateClient(req, name, code) {
   const same = await queryOne('select * from clms.clients where lower(client_name) = lower($1) order by created_at limit 1', [name]);
-  return same || createClient(req, clientFields({ client_name: name }));
+  return same || createClient(req, clientFields({ client_name: name, client_code: code }));
+}
+
+/** The client code the admin did not type: the name in lowercase with dashes, and a number if that is taken. */
+async function freeCode(name) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28).replace(/-+$/, '') || 'client';
+  for (let n = 1; n < 100; n++) {
+    const code = n === 1 ? slug : `${slug}-${n}`;
+    if (!(await queryOne('select 1 from clms.clients where lower(client_code) = $1', [code]))) return code;
+  }
+  return `${slug}-${crypto.randomBytes(2).toString('hex')}`;
 }
 
 async function createClient(req, f) {
-  const slug = f.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'client';
   const row = await queryOne(
     `insert into clms.clients (client_code, client_name, address, phone, email, gst_number, client_status)
      values ($1, $2, $3, $4, $5, $6, $7) returning *`,
-    [`${slug}-${crypto.randomBytes(2).toString('hex')}`, f.name, f.address, f.phone, f.email, f.gst, f.status]);
+    [f.code || await freeCode(f.name), f.name, f.address, f.phone, f.email, f.gst, f.status]);
   await log(req, 'CLIENT_CREATED', null, f.name);
   return row;
 }
 
 router.get('/clients', wrap(async (req, res) => ok(res, await query(
-  `select c.*, count(l.license_id)::int as licenses,
+  `select c.*, count(l.license_id)::int as licenses, count(l.web_code)::int as web_logins,
           count(l.license_id) filter (where l.revoked_at is null and l.expires_at > now())::int as in_force
      from clms.clients c left join clms.product_licenses l using (client_id)
     group by c.client_id order by lower(c.client_name)`))));
@@ -380,7 +403,9 @@ router.post('/clients', wrap(async (req, res) => {
   const f = clientFields(req.body || {});
   if (!f.name) return fail(res, 400, 'Client name is required.');
   if (clientProblem(f)) return fail(res, 400, clientProblem(f));
+  if (f.code && !WEB_CODE.test(f.code)) return fail(res, 400, CODE_RULE);
   if (await queryOne('select 1 from clms.clients where lower(client_name) = lower($1)', [f.name])) return fail(res, 409, 'A client with that name already exists.');
+  if (f.code && await queryOne('select 1 from clms.clients where lower(client_code) = $1', [f.code])) return fail(res, 409, 'Another client already uses that client code.');
   return ok(res, await createClient(req, f), 201);
 }));
 
@@ -389,10 +414,21 @@ router.put('/clients/:id', wrap(async (req, res) => {
   const f = clientFields(req.body || {});
   if (!f.name) return fail(res, 400, 'Client name is required.');
   if (clientProblem(f)) return fail(res, 400, clientProblem(f));
+  const current = await queryOne('select client_code from clms.clients where client_id = $1', [req.params.id]);
+  if (!current) return fail(res, 404, 'Client not found.');
+  const code = f.code || current.client_code;
+  if (code !== current.client_code) {
+    // Web logins are made under this code, so it is fixed once one exists.
+    if (!WEB_CODE.test(code)) return fail(res, 400, CODE_RULE);
+    if (await queryOne('select 1 from clms.product_licenses where client_id = $1 and web_code is not null', [req.params.id])) {
+      return fail(res, 409, 'The client code is used by this client\'s web login, so it cannot be changed.');
+    }
+    if (await queryOne('select 1 from clms.clients where lower(client_code) = $1 and client_id <> $2', [code, req.params.id])) return fail(res, 409, 'Another client already uses that client code.');
+  }
   const row = await queryOne(
-    `update clms.clients set client_name = $2, address = $3, phone = $4, email = $5, gst_number = $6, client_status = $7, updated_at = now()
+    `update clms.clients set client_name = $2, address = $3, phone = $4, email = $5, gst_number = $6, client_status = $7, client_code = $8, updated_at = now()
       where client_id = $1 returning client_id`,
-    [req.params.id, f.name, f.address, f.phone, f.email, f.gst, f.status]);
+    [req.params.id, f.name, f.address, f.phone, f.email, f.gst, f.status, code]);
   if (!row) return fail(res, 404, 'Client not found.');
   await log(req, 'CLIENT_UPDATED', null, f.name);
   return ok(res, {});
@@ -401,7 +437,7 @@ router.put('/clients/:id', wrap(async (req, res) => {
 // -------------------------------------------------------------------- products
 
 router.get('/products', wrap(async (req, res) => ok(res, await query(
-  `select p.*, count(l.license_id)::int as licenses
+  `select p.*, (p.product_code = 'WBMS' or 'WBMS' = any(p.previous_codes)) as is_weighbridge, count(l.license_id)::int as licenses
      from clms.products p left join clms.product_licenses l using (product_id)
     group by p.product_id order by p.created_at, p.product_code`))));
 
@@ -411,7 +447,7 @@ router.post('/products', wrap(async (req, res) => {
   const name = text(b.product_name, 255);
   if (!name) return fail(res, 400, 'Product name is required.');
   if (!/^[A-Z][A-Z0-9]{1,19}$/.test(code)) return fail(res, 400, 'The product code needs 2 to 20 letters or numbers, such as SCMS.');
-  if (await queryOne('select 1 from clms.products where lower(product_code) = lower($1)', [code])) {
+  if (await queryOne('select 1 from clms.products where lower(product_code) = lower($1) or $1 = any(previous_codes)', [code])) {
     return fail(res, 409, 'A product already uses that product code.');
   }
   const row = await queryOne(
@@ -421,18 +457,32 @@ router.post('/products', wrap(async (req, res) => {
   return ok(res, row, 201);
 }));
 
-// The product code starts every key issued for the product, so it cannot be changed.
+/**
+ * The product code can change. Keys already issued keep working, and so do installed apps that still ask with the old
+ * code (the old ones are kept in previous_codes). Only keys made from now on start with the new code.
+ */
 router.put('/products/:id', wrap(async (req, res) => {
   if (!UUID.test(req.params.id)) return fail(res, 404, 'Product not found.');
   const b = req.body || {};
   const name = text(b.product_name, 255);
   if (!name) return fail(res, 400, 'Product name is required.');
+  const current = await queryOne('select product_code, previous_codes from clms.products where product_id = $1', [req.params.id]);
+  if (!current) return fail(res, 404, 'Product not found.');
+  const code = b.product_code === undefined ? current.product_code : text(b.product_code, 50).toUpperCase();
+  let previous = current.previous_codes;
+  if (code !== current.product_code) {
+    if (!/^[A-Z][A-Z0-9]{1,19}$/.test(code)) return fail(res, 400, 'The product code needs 2 to 20 letters or numbers, such as SCMS.');
+    if (await queryOne('select 1 from clms.products where product_id <> $1 and (lower(product_code) = lower($2) or $2 = any(previous_codes))', [req.params.id, code])) {
+      return fail(res, 409, 'A product already uses that product code.');
+    }
+    previous = [...previous.filter((c) => c !== code), current.product_code];
+  }
   const row = await queryOne(
-    `update clms.products set product_name = $2, product_desc = $3, product_status = $4, updated_at = now()
+    `update clms.products set product_name = $2, product_desc = $3, product_status = $4, product_code = $5, previous_codes = $6, updated_at = now()
       where product_id = $1 returning product_id`,
-    [req.params.id, name, text(b.product_desc, 500) || null, b.product_status === 'inactive' ? 'inactive' : 'active']);
+    [req.params.id, name, text(b.product_desc, 500) || null, b.product_status === 'inactive' ? 'inactive' : 'active', code, previous]);
   if (!row) return fail(res, 404, 'Product not found.');
-  await log(req, 'PRODUCT_UPDATED', null, name);
+  await log(req, 'PRODUCT_UPDATED', null, code === current.product_code ? name : `${name} (code ${current.product_code} to ${code})`);
   return ok(res, {});
 }));
 

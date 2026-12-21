@@ -19,6 +19,13 @@ const EVENTS = {
 };
 const eventCode = (action) => EVENTS[action] || String(action).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 
+/** One client code for desktop and web: where a client's licence has a web account, the client takes that account's code. */
+const SHARE_WEB_CODE = `
+  update clms.clients c set client_code = l.web_code, updated_at = now()
+    from clms.product_licenses l
+   where l.client_id = c.client_id and l.web_code is not null and c.client_code <> l.web_code
+     and not exists (select 1 from clms.clients x where lower(x.client_code) = l.web_code)`;
+
 const clientCode = (name) => {
   const slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'client';
   return `${slug}-${crypto.randomBytes(2).toString('hex')}`;
@@ -50,16 +57,18 @@ async function migrate(from, to) {
     for (const l of (await from.query('select * from weighbridge.licenses order by created_at')).rows) {
       if ((await to.query('select 1 from clms.product_licenses where license_id = $1', [l.id])).rows.length) continue;
       const nameKey = l.customer_name.trim().toLowerCase();
+      // Licences made by the old "new web account" button carry the client code in their note.
+      const web = /^Web account "([a-z0-9-]{2,32})"/.exec(l.notes || '');
       let clientId = clients.get(nameKey);
       if (!clientId) {
+        // A client that already has a web account keeps that code, so desktop and web share one.
+        const taken = web && (await to.query('select 1 from clms.clients where lower(client_code) = $1', [web[1]])).rows.length;
         clientId = (await to.query(
           'insert into clms.clients (client_code, client_name, created_at) values ($1, $2, $3) returning client_id',
-          [clientCode(l.customer_name), l.customer_name.trim(), l.created_at])).rows[0].client_id;
+          [web && !taken ? web[1] : clientCode(l.customer_name), l.customer_name.trim(), l.created_at])).rows[0].client_id;
         clients.set(nameKey, clientId);
         counts.clients++;
       }
-      // Licences made by the old "new web account" button carry the client code in their note.
-      const web = /^Web account "([a-z0-9-]{2,32})"/.exec(l.notes || '');
       await to.query(
         `insert into clms.product_licenses (license_id, license_key, client_id, product_id, notes, max_machines, grace_days,
                                             expires_at, revoked_at, has_desktop, web_code, features, created_at)
@@ -68,6 +77,9 @@ async function migrate(from, to) {
           !web, web ? web[1] : null, (features && l.features) || [], l.created_at]);
       counts.licenses++;
     }
+
+    // A client whose web account was made under a different licence than its first one still ends up with the web code.
+    await to.query(SHARE_WEB_CODE);
 
     for (const a of (await from.query('select * from weighbridge.activations')).rows) {
       const r = await to.query(
