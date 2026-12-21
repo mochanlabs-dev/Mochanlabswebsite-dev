@@ -4,6 +4,7 @@ const express = require('express');
 const logger = require('../services/logger');
 const authMiddleware = require('../middleware/authMiddleware');
 const { query, queryOne } = require('../services/licenseDb');
+const X = require('../services/clmsExport');
 const L = require('../services/licensing');
 const M = require('../services/mobileLicense');
 const W = require('../services/webAccounts');
@@ -393,11 +394,13 @@ async function createClient(req, f) {
   return row;
 }
 
-router.get('/clients', wrap(async (req, res) => ok(res, await query(
+const clientRows = () => query(
   `select c.*, count(l.license_id)::int as licenses, count(l.web_code)::int as web_logins,
           count(l.license_id) filter (where l.revoked_at is null and l.expires_at > now())::int as in_force
      from clms.clients c left join clms.product_licenses l using (client_id)
-    group by c.client_id order by lower(c.client_name)`))));
+    group by c.client_id order by lower(c.client_name)`);
+
+router.get('/clients', wrap(async (req, res) => ok(res, await clientRows())));
 
 router.post('/clients', wrap(async (req, res) => {
   const f = clientFields(req.body || {});
@@ -436,10 +439,12 @@ router.put('/clients/:id', wrap(async (req, res) => {
 
 // -------------------------------------------------------------------- products
 
-router.get('/products', wrap(async (req, res) => ok(res, await query(
+const productRows = () => query(
   `select p.*, (p.product_code = 'WBMS' or 'WBMS' = any(p.previous_codes)) as is_weighbridge, count(l.license_id)::int as licenses
      from clms.products p left join clms.product_licenses l using (product_id)
-    group by p.product_id order by p.created_at, p.product_code`))));
+    group by p.product_id order by p.created_at, p.product_code`);
+
+router.get('/products', wrap(async (req, res) => ok(res, await productRows())));
 
 router.post('/products', wrap(async (req, res) => {
   const b = req.body || {};
@@ -484,6 +489,95 @@ router.put('/products/:id', wrap(async (req, res) => {
   if (!row) return fail(res, 404, 'Product not found.');
   await log(req, 'PRODUCT_UPDATED', null, code === current.product_code ? name : `${name} (code ${current.product_code} to ${code})`);
   return ok(res, {});
+}));
+
+// ---------------------------------------------------------------------- save as Excel or PDF
+
+const covers = (l) => [l.has_desktop && 'Desktop', l.web_code && 'Web', (l.features || []).includes('mobile') && 'Mobile'].filter(Boolean).join(', ');
+const STATUS_TEXT = { active: 'Active', expiring: 'Expiring soon', expired: 'Expired', revoked: 'Revoked' };
+const EVENT_TEXT = {
+  DEACTIVATION_SUCCESS: 'Computer removed', ACTIVATION_SUCCESS: 'Computer activated', DEVICE_LIMIT_REACHED: 'Activation refused (computer limit)',
+  LICENSE_EXTENDED: 'Expiry changed', LICENSE_UPDATED: 'Details edited', FEATURES_UPDATED: 'Features changed',
+};
+const eventText = (code) => EVENT_TEXT[code] || (String(code || '').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()));
+
+/** Each list the screens show, described once for both file types. `load` gets the same filters the screen has. */
+const EXPORTS = {
+  licenses: {
+    title: 'Licenses', file: 'licenses',
+    columns: [
+      { header: 'Product', width: 10, value: (r) => r.product_code },
+      { header: 'Client', width: 24, value: (r) => r.client_name },
+      { header: 'Client code', width: 16, value: (r) => r.client_code },
+      { header: 'License key', width: 28, value: (r) => r.key },
+      { header: 'Covers', width: 18, value: covers },
+      { header: 'Computers', width: 11, value: (r) => `${r.active_count} of ${r.max_machines}` },
+      { header: 'Created', width: 13, type: 'date', value: (r) => r.created_at },
+      { header: 'Expires', width: 13, type: 'date', value: (r) => r.expires_at },
+      { header: 'Status', width: 13, value: (r) => STATUS_TEXT[r.status] || r.status },
+    ],
+    async load(q) {
+      const needle = text(q.q, 100).toLowerCase();
+      const status = text(q.status, 20), product = text(q.product, 50);
+      const rows = (await licenceRows()).filter((r) => (!status || r.status === status) && (!product || r.product_code === product)
+        && (!needle || r.client_name.toLowerCase().includes(needle) || r.key.toLowerCase().includes(needle) || (r.web_code || '').includes(needle)));
+      const bits = [status && `status: ${STATUS_TEXT[status] || status}`, product && `product: ${product}`, needle && `search: "${needle}"`].filter(Boolean);
+      return { rows, note: bits.join(', ') };
+    },
+  },
+  clients: {
+    title: 'Clients', file: 'clients',
+    columns: [
+      { header: 'Client', width: 26, value: (r) => r.client_name },
+      { header: 'Client code', width: 17, value: (r) => r.client_code },
+      { header: 'Mobile', width: 13, value: (r) => r.phone },
+      { header: 'Email', width: 26, value: (r) => r.email },
+      { header: 'GST number', width: 17, value: (r) => r.gst_number },
+      { header: 'Address', width: 32, value: (r) => r.address },
+      { header: 'Status', width: 10, value: (r) => (r.client_status === 'inactive' ? 'Inactive' : 'Active') },
+      { header: 'Licenses', width: 9, type: 'number', value: (r) => r.licenses },
+      { header: 'In force', width: 9, type: 'number', value: (r) => r.in_force },
+    ],
+    load: async () => ({ rows: await clientRows() }),
+  },
+  products: {
+    title: 'Products', file: 'products',
+    columns: [
+      { header: 'Product', width: 28, value: (r) => r.product_name },
+      { header: 'Product code', width: 14, value: (r) => r.product_code },
+      { header: 'Description', width: 46, value: (r) => r.product_desc },
+      { header: 'Status', width: 10, value: (r) => (r.product_status === 'active' ? 'Active' : 'Inactive') },
+      { header: 'Licenses', width: 9, type: 'number', value: (r) => r.licenses },
+    ],
+    load: async () => ({ rows: await productRows() }),
+  },
+  activity: {
+    title: 'Activity', file: 'activity',
+    columns: [
+      { header: 'When', width: 19, type: 'datetime', value: (r) => r.at },
+      { header: 'Event', width: 24, value: (r) => eventText(r.event) },
+      { header: 'Client', width: 22, value: (r) => r.client_name },
+      { header: 'Product', width: 9, value: (r) => r.product_code },
+      { header: 'Details', width: 44, value: (r) => r.detail },
+      { header: 'By', width: 14, value: (r) => r.actor },
+    ],
+    load: async () => ({ rows: await activity(1000), note: 'latest 1000 events' }),
+  },
+};
+
+router.get('/export/:what', wrap(async (req, res) => {
+  const spec = EXPORTS[req.params.what];
+  const format = req.query.format === 'pdf' ? 'pdf' : req.query.format === 'xlsx' ? 'xlsx' : null;
+  if (!spec || !format) return fail(res, 404, 'There is nothing to save for that.');
+  const { rows, note } = await spec.load(req.query);
+  const body = format === 'pdf' ? await X.toPdf(spec, rows, { note }) : await X.toXlsx(spec, rows);
+  const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  res.set({
+    'Content-Type': format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': `attachment; filename="clms-${spec.file}-${day}.${format}"`,
+    'Cache-Control': 'no-store',
+  });
+  return res.end(body);
 }));
 
 module.exports = router;

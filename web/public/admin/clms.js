@@ -57,6 +57,34 @@
     setTimeout(function () { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }, 3200);
   }
 
+  // Save what a list shows as an Excel sheet or a PDF. The file comes from the server, which also checks the admin is signed in.
+  function exportButtons() {
+    return '<button type="button" class="btn btn-secondary pj-sm" data-export="xlsx" title="Save as Excel"><i class="fas fa-file-excel"></i> Excel</button>' +
+      '<button type="button" class="btn btn-secondary pj-sm" data-export="pdf" title="Save as PDF"><i class="fas fa-file-pdf"></i> PDF</button>';
+  }
+  function wireExport(what, params) {
+    document.querySelectorAll('[data-export]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var format = btn.dataset.export, label = btn.innerHTML;
+        var qs = Object.assign({ format: format }, params ? params() : {});
+        var url = API + '/export/' + what + '?' + Object.keys(qs).filter(function (k) { return qs[k]; })
+          .map(function (k) { return k + '=' + encodeURIComponent(qs[k]); }).join('&');
+        btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Making file';
+        fetch(url).then(function (res) {
+          if (!res.ok) return res.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.message || 'Could not make the file.'); });
+          var name = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || ('clms-' + what + '.' + format);
+          return res.blob().then(function (blob) {
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob); a.download = name;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+          });
+        }).catch(function (err) { toast(err.message, 'error'); })
+          .then(function () { btn.disabled = false; btn.innerHTML = label; });
+      });
+    });
+  }
+
   function copy(text, btn) {
     var done = function () {
       var old = btn.innerHTML;
@@ -240,7 +268,7 @@
       rows.forEach(function (r) { products[r.product_code] = r.product_name; });
       if (!products[listState.product]) listState.product = '';
       page('licenses',
-        '<div class="pj-bar"><h2>Licenses</h2><button class="btn btn-secondary" id="newLicense"><i class="fas fa-plus"></i> New license</button></div>' +
+        '<div class="pj-bar"><h2>Licenses</h2><div class="pj-actions">' + exportButtons() + '<button class="btn btn-secondary" id="newLicense"><i class="fas fa-plus"></i> New license</button></div></div>' +
         '<div class="pj-filters"><div class="pj-pills" id="pills">' + FILTERS.map(function (f) {
           return '<button type="button" data-s="' + f[0] + '" class="' + (listState.status === f[0] ? 'active' : '') + '">' + f[1] + '</button>';
         }).join('') + '</div>' +
@@ -268,6 +296,7 @@
       paint();
 
       document.getElementById('newLicense').addEventListener('click', function () { newLicenseForm(); });
+      wireExport('licenses', function () { return { status: listState.status, product: listState.product, q: listState.q.trim() }; });
       document.getElementById('pills').addEventListener('click', function (e) {
         var b = e.target.closest('button[data-s]'); if (!b) return;
         listState.status = b.dataset.s;
@@ -597,7 +626,7 @@
   function renderClients() {
     load(api('/clients'), function (rows) {
       page('clients',
-        '<div class="pj-bar"><h2>Clients</h2><button class="btn btn-secondary" id="newClient"><i class="fas fa-plus"></i> New client</button></div>' +
+        '<div class="pj-bar"><h2>Clients</h2><div class="pj-actions">' + exportButtons() + '<button class="btn btn-secondary" id="newClient"><i class="fas fa-plus"></i> New client</button></div></div>' +
         '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Client</th><th>Client code</th><th>Phone</th><th>Email</th><th>GST number</th><th>Licenses</th><th></th></tr></thead><tbody id="rows">' +
         (rows.length ? rows.map(function (c, i) {
           return '<tr><td><b>' + esc(c.client_name) + '</b>' + (c.client_status === 'inactive' ? '<small>Inactive</small>' : '') + '</td>' +
@@ -607,6 +636,7 @@
             '<td class="pj-right"><button type="button" class="btn btn-secondary pj-sm" data-edit="' + i + '">Edit</button></td></tr>';
         }).join('') : '<tr><td colspan="7" class="pj-none">No clients yet.</td></tr>') + '</tbody></table></div>');
       document.getElementById('newClient').addEventListener('click', function () { clientForm(null); });
+      wireExport('clients');
       document.getElementById('rows').addEventListener('click', function (e) {
         var find = e.target.closest('[data-find]');
         if (find) { listState.q = find.dataset.find; listState.status = ''; listState.product = ''; return; }
@@ -645,7 +675,7 @@
   function renderProducts() {
     load(api('/products'), function (rows) {
       page('products',
-        '<div class="pj-bar"><h2>Products</h2><button class="btn btn-secondary" id="newProduct"><i class="fas fa-plus"></i> New product</button></div>' +
+        '<div class="pj-bar"><h2>Products</h2><div class="pj-actions">' + exportButtons() + '<button class="btn btn-secondary" id="newProduct"><i class="fas fa-plus"></i> New product</button></div></div>' +
         '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Product</th><th>Product code</th><th>Licenses</th><th>Status</th><th></th></tr></thead><tbody id="rows">' +
         rows.map(function (p, i) {
           return '<tr><td><b>' + esc(p.product_name) + '</b><small>' + esc(p.product_desc || '') + '</small></td><td>' + esc(p.product_code) + '</td>' +
@@ -654,6 +684,7 @@
             '<td class="pj-right"><button type="button" class="btn btn-secondary pj-sm" data-edit="' + i + '">Edit</button></td></tr>';
         }).join('') + '</tbody></table></div>');
       document.getElementById('newProduct').addEventListener('click', function () { productForm(null); });
+      wireExport('products');
       document.getElementById('rows').addEventListener('click', function (e) {
         var edit = e.target.closest('[data-edit]');
         if (edit) productForm(rows[Number(edit.dataset.edit)]);
@@ -683,7 +714,8 @@
 
   function renderActivity() {
     load(api('/activity'), function (list) {
-      page('activity', '<section class="pj-card">' + events(list, true) + '</section>');
+      page('activity', '<div class="pj-bar"><h2>Activity</h2><div class="pj-actions">' + exportButtons() + '</div></div><section class="pj-card">' + events(list, true) + '</section>');
+      wireExport('activity');
     });
   }
 

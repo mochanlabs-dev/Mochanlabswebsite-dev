@@ -306,3 +306,48 @@ test('a product code can change: old keys and installed apps carry on, new keys 
   // A Weighbridge key is still refused by another product's code.
   assert.equal((await appCall('check', old.key, 'machine-rename-1', 'WBMS')).reason, 'invalid-key');
 });
+
+// ------------------------------------------------------------------ save as Excel / PDF
+
+test('every list can be saved as Excel or PDF, with the screen\'s filters, for admins only', { skip }, async () => {
+  const file = async (what, query, token = adminToken) => {
+    const res = await fetch(`${base}/api/clms/export/${what}?${query}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+    return { status: res.status, type: res.headers.get('content-type'), name: res.headers.get('content-disposition'), body: Buffer.from(await res.arrayBuffer()) };
+  };
+  assert.equal((await file('licenses', 'format=xlsx', null)).status, 401);
+  assert.equal((await file('licenses', 'format=docx')).status, 404);
+  assert.equal((await file('secrets', 'format=pdf')).status, 404);
+
+  for (const what of ['licenses', 'clients', 'products', 'activity']) {
+    const x = await file(what, 'format=xlsx');
+    assert.equal(x.status, 200, what);
+    assert.match(x.name, new RegExp(`clms-${what}-\\d{4}-\\d{2}-\\d{2}\\.xlsx`));
+    assert.equal(x.body.subarray(0, 2).toString(), 'PK'); // an .xlsx is a zip
+    const p = await file(what, 'format=pdf');
+    assert.equal(p.status, 200, what);
+    assert.equal(p.type, 'application/pdf');
+    assert.equal(p.body.subarray(0, 4).toString(), '%PDF');
+  }
+
+  // The workbook holds what the screen shows: the filter narrows it, and headers lead.
+  const ExcelJS = require('exceljs');
+  const read = async (query) => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await file('licenses', query)).body);
+    return wb.worksheets[0];
+  };
+  const everything = await read('format=xlsx');
+  assert.equal(everything.getRow(1).getCell(1).value, 'Product');
+  const total = everything.rowCount - 1;
+  assert.ok(total >= 5);
+  const revoked = await read('format=xlsx&status=revoked');
+  assert.ok(revoked.rowCount - 1 < total);
+  const none = await read('format=xlsx&q=no-such-client-anywhere');
+  assert.equal(none.rowCount, 1);
+  // Text is never run as a formula.
+  await admin('/clients', { client_name: '=SUM(A1:A9)' });
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load((await file('clients', 'format=xlsx')).body);
+  const names = []; wb.worksheets[0].eachRow((r) => names.push(r.getCell(1).value));
+  assert.ok(names.includes('=SUM(A1:A9)'));
+});

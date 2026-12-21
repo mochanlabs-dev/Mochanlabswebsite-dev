@@ -522,3 +522,5 @@ tr:hover td { background: var(--surface) !important; }
 .pj-tabs { overflow-x: auto; overflow-y: hidden; }
 .pj-card > .pj-facts { margin: 0; padding: 18px 22px; border-top: 0; }
 .pj-hint { display: block; margin-top: 6px; font-size: .78rem; color: #6b6b70; line-height: 1.4; }
+.pj-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pj-actions .btn:disabled { opacity: .6; cursor: progress; }
