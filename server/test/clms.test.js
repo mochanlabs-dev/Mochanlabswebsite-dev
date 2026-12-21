@@ -133,7 +133,7 @@ async function appCall(kind, key, machineId, productCode) {
   return JSON.parse(r.json.payload);
 }
 
-const PAYLOAD_KEYS = ['customerName', 'expiresAt', 'features', 'graceDays', 'issuedAt', 'licenseId', 'machineId', 'nonce', 'reason', 'valid'];
+const PAYLOAD_KEYS = ['clientCode', 'customerName', 'expiresAt', 'features', 'graceDays', 'issuedAt', 'licenseId', 'machineId', 'nonce', 'reason', 'valid'];
 const productId = async (code) => (await db.query('select product_id from clms.products where product_code = $1', [code])).rows[0].product_id;
 const newLicence = async (over = {}) => {
   const r = await admin('/licenses', { product_id: await productId('WBMS'), client_name: 'Test Co', desktop: true, plan: '1y', max_machines: 1, ...over });

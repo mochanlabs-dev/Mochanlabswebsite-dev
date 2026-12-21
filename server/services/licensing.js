@@ -148,7 +148,7 @@ async function processRequest(kind, body, ip) {
   const base = { machineId: body.machineId, nonce: body.nonce, issuedAt: new Date().toISOString() };
 
   const license = await queryOne(
-    `select l.license_id as id, c.client_name as customer_name, l.expires_at, l.revoked_at, l.grace_days, l.max_machines,
+    `select l.license_id as id, c.client_name as customer_name, c.client_code, l.expires_at, l.revoked_at, l.grace_days, l.max_machines,
             l.features, l.has_desktop, l.web_code
        from clms.product_licenses l join clms.clients c using (client_id) join clms.products p using (product_id)
       where l.license_key = $1 and (p.product_code = $2 or $2 = any(p.previous_codes))`,
@@ -158,13 +158,14 @@ async function processRequest(kind, body, ip) {
   const covered = license && (license.has_desktop || (license.web_code && body.machineId === webMachineId(license.web_code)));
   if (!license || !covered) {
     await logActivity('app', 'LICENSE_VALIDATION_FAILED', null, `${license ? 'Licence is not for this kind of computer' : 'Unknown key'}, starting ${key.slice(0, 7)}`, ip);
-    return { ...base, valid: false, reason: 'invalid-key', licenseId: null, customerName: null, expiresAt: null, graceDays: 0, features: [] };
+    return { ...base, valid: false, reason: 'invalid-key', licenseId: null, customerName: null, clientCode: null, expiresAt: null, graceDays: 0, features: [] };
   }
 
   const answer = (valid, reason) => ({
     ...base, valid, reason,
     licenseId: license.id,
     customerName: license.customer_name,
+    clientCode: license.client_code,
     expiresAt: license.expires_at.toISOString(),
     graceDays: license.grace_days,
     // Premium switches (e.g. "mobile"): the app only uses them to show or hide menus.
