@@ -4,8 +4,8 @@
 //   type: 'text' (default) | 'number' | 'date' | 'datetime'
 // Both formats read the same spec, so a screen needs describing only once.
 
-const ExcelJS = require('exceljs');
-const PDFDocument = require('pdfkit');
+// The two libraries are loaded only when a file is asked for. They are big, and a problem loading either must never
+// take the rest of the admin API (or the licence check) down with it.
 
 const TZ = 'Asia/Kolkata';
 const dateText = (d) => new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: TZ });
@@ -21,6 +21,7 @@ function cellText(col, row) {
 }
 
 async function toXlsx(spec, rows) {
+  const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Mochan Labs CLMS';
   wb.created = new Date();
@@ -51,7 +52,9 @@ async function toXlsx(spec, rows) {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-function toPdf(spec, rows, meta = {}) {
+async function toPdf(spec, rows, meta = {}) {
+  // import(), not require(): the PDF library pulls in a module that only loads as ESM on the hosting runtime.
+  const { default: PDFDocument } = await import('pdfkit');
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 28, bufferPages: true, info: { Title: `${spec.title} - Mochan Labs CLMS` } });
     const chunks = [];
