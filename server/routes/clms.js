@@ -204,7 +204,7 @@ router.post('/licenses', wrap(async (req, res) => {
   const row = await queryOne(
     `insert into clms.product_licenses (license_key, client_id, product_id, notes, max_machines, grace_days, expires_at, has_desktop, features)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning license_id`,
-    [L.generateKey(product.key_prefix), client.client_id, product.product_id, text(b.notes, 2000) || null,
+    [L.generateKey(product.product_code), client.client_id, product.product_id, text(b.notes, 2000) || null,
       intIn(b.max_machines, 1, 50, 1), intIn(b.grace_days, 1, 60, 7), expiry.date, desktop, mobile ? [M.MOBILE_FEATURE] : []],
   );
   await log(req, 'LICENSE_CREATED', row.license_id, `${client.client_name}, ${product.product_code}, valid until ${fmtDate(expiry.date)}`);
@@ -342,10 +342,17 @@ router.delete('/licenses/:id/mobile', forLicence(async (req, res, licence) => {
 // --------------------------------------------------------------------- clients
 
 const clientFields = (b) => ({
-  name: text(b.client_name, 255), phone: text(b.phone, 30) || null, email: text(b.email, 255) || null,
+  name: text(b.client_name, 255), phone: text(b.phone, 30).replace(/[\s-]/g, '') || null, email: text(b.email, 255) || null,
   gst: text(b.gst_number, 15).toUpperCase() || null, address: text(b.address, 500) || null,
   status: b.client_status === 'inactive' ? 'inactive' : 'active',
 });
+
+/** A mobile number is exactly 10 digits, and an email needs an @ with something on each side. Both are optional. */
+function clientProblem(f) {
+  if (f.phone && !/^\d{10}$/.test(f.phone)) return 'The mobile number must be exactly 10 digits.';
+  if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) return 'Enter a valid email address, with an @ sign, such as name@example.com.';
+  return null;
+}
 
 /** Typing an existing client's name again must not make a second client. */
 async function findOrCreateClient(req, name) {
@@ -372,6 +379,7 @@ router.get('/clients', wrap(async (req, res) => ok(res, await query(
 router.post('/clients', wrap(async (req, res) => {
   const f = clientFields(req.body || {});
   if (!f.name) return fail(res, 400, 'Client name is required.');
+  if (clientProblem(f)) return fail(res, 400, clientProblem(f));
   if (await queryOne('select 1 from clms.clients where lower(client_name) = lower($1)', [f.name])) return fail(res, 409, 'A client with that name already exists.');
   return ok(res, await createClient(req, f), 201);
 }));
@@ -380,6 +388,7 @@ router.put('/clients/:id', wrap(async (req, res) => {
   if (!UUID.test(req.params.id)) return fail(res, 404, 'Client not found.');
   const f = clientFields(req.body || {});
   if (!f.name) return fail(res, 400, 'Client name is required.');
+  if (clientProblem(f)) return fail(res, 400, clientProblem(f));
   const row = await queryOne(
     `update clms.clients set client_name = $2, address = $3, phone = $4, email = $5, gst_number = $6, client_status = $7, updated_at = now()
       where client_id = $1 returning client_id`,
@@ -400,21 +409,19 @@ router.post('/products', wrap(async (req, res) => {
   const b = req.body || {};
   const code = text(b.product_code, 50).toUpperCase();
   const name = text(b.product_name, 255);
-  const prefix = text(b.key_prefix, 2).toUpperCase();
   if (!name) return fail(res, 400, 'Product name is required.');
-  if (!/^[A-Z][A-Z0-9]{1,19}$/.test(code)) return fail(res, 400, 'The short form needs 2 to 20 letters or numbers, such as SCMS.');
-  if (!/^[A-Z]{2}$/.test(prefix)) return fail(res, 400, 'The key prefix is exactly two letters.');
-  if (await queryOne('select 1 from clms.products where lower(product_code) = lower($1) or key_prefix = $2', [code, prefix])) {
-    return fail(res, 409, 'A product already uses that short form or key prefix.');
+  if (!/^[A-Z][A-Z0-9]{1,19}$/.test(code)) return fail(res, 400, 'The product code needs 2 to 20 letters or numbers, such as SCMS.');
+  if (await queryOne('select 1 from clms.products where lower(product_code) = lower($1)', [code])) {
+    return fail(res, 409, 'A product already uses that product code.');
   }
   const row = await queryOne(
-    'insert into clms.products (product_code, product_name, product_desc, key_prefix) values ($1, $2, $3, $4) returning *',
-    [code, name, text(b.product_desc, 500) || null, prefix]);
+    'insert into clms.products (product_code, product_name, product_desc) values ($1, $2, $3) returning *',
+    [code, name, text(b.product_desc, 500) || null]);
   await log(req, 'PRODUCT_CREATED', null, `${name} (${code})`);
   return ok(res, row, 201);
 }));
 
-// The short form and prefix are part of issued keys, so only the rest can change.
+// The product code starts every key issued for the product, so it cannot be changed.
 router.put('/products/:id', wrap(async (req, res) => {
   if (!UUID.test(req.params.id)) return fail(res, 404, 'Product not found.');
   const b = req.body || {};

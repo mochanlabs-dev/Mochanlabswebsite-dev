@@ -62,7 +62,6 @@ create table if not exists clms.products (
   product_desc     text,
   product_status   varchar(20) not null default 'active' check (product_status in ('active', 'inactive')),
   product_icon_url text,
-  key_prefix       varchar(2) not null unique check (key_prefix ~ '^[A-Z]{2}$'),
   created_at       timestamptz not null default now(),
   created_by       uuid references clms.users(user_id) on delete set null,
   updated_at       timestamptz,
@@ -70,10 +69,14 @@ create table if not exists clms.products (
 );
 create unique index if not exists idx_products_product_code_lower on clms.products (lower(product_code));
 
-insert into clms.products (product_code, product_name, product_desc, key_prefix) values
-  ('WBMS', 'Weighbridge Management System', 'Weighbridge, billing and compliance software for stone crushers and mines.', 'WB'),
-  ('ODTS', 'Order Dispatch Tracking System', 'Tracks dealer orders from booking to dispatch.', 'OD')
+insert into clms.products (product_code, product_name, product_desc) values
+  ('WBMS', 'Weighbridge Management System', 'Weighbridge, billing and compliance software for stone crushers and mines.'),
+  ('ODTS', 'Order Dispatch Tracking System', 'Tracks dealer orders from booking to dispatch.')
 on conflict (product_code) do nothing;
+
+-- Keys now start with the product code itself, so the separate two-letter prefix is gone.
+-- Keys issued earlier (WB-..., OD-...) stay exactly as they are.
+alter table clms.products drop column if exists key_prefix;
 
 create table if not exists clms.clients (
   client_id     uuid primary key default gen_random_uuid(),

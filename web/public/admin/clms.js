@@ -162,12 +162,10 @@
   function page(tab, inner, trail) {
     view.innerHTML =
       (trail ? crumbs(trail) : '') +
-      '<header class="pj-head"><div><h1>CLMS</h1><p>Licenses for every Mochan Labs product, in one place.</p></div>' +
-      '<button class="btn" id="newLicense"><i class="fas fa-plus"></i> New license</button></header>' +
+      '<header class="pj-head"><div><h1>CLMS</h1><p>Licenses for every Mochan Labs product, in one place.</p></div></header>' +
       '<div class="pj-tabs" role="tablist">' + TABS.map(function (t) {
         return '<a role="tab" class="' + (tab === t[0] ? 'active' : '') + '" href="#/' + t[0] + '">' + t[1] + '</a>';
       }).join('') + '</div>' + inner;
-    document.getElementById('newLicense').addEventListener('click', function () { newLicenseForm(); });
   }
 
   function crumbs(items) {
@@ -242,6 +240,7 @@
       rows.forEach(function (r) { products[r.product_code] = r.product_name; });
       if (!products[listState.product]) listState.product = '';
       page('licenses',
+        '<div class="pj-bar"><h2>Licenses</h2><button class="btn btn-secondary" id="newLicense"><i class="fas fa-plus"></i> New license</button></div>' +
         '<div class="pj-filters"><div class="pj-pills" id="pills">' + FILTERS.map(function (f) {
           return '<button type="button" data-s="' + f[0] + '" class="' + (listState.status === f[0] ? 'active' : '') + '">' + f[1] + '</button>';
         }).join('') + '</div>' +
@@ -264,10 +263,11 @@
             '<td><span class="pj-key">' + esc(r.key) + '</span> <button type="button" class="pj-copy" data-key="' + esc(r.key) + '" aria-label="Copy key"><i class="fas fa-copy"></i></button></td>' +
             '<td>' + covers(r) + '</td><td>' + r.active_count + ' of ' + r.max_machines + '</td>' +
             '<td>' + fmtDate(r.expires_at) + '</td><td>' + chip(r.status) + '</td></tr>';
-        }).join('') : '<tr><td colspan="7" class="pj-none">' + (rows.length ? 'No licenses match.' : 'No licenses yet. Create the first one with "New license".') + '</td></tr>';
+        }).join('') : '<tr><td colspan="7" class="pj-none">' + (rows.length ? 'No licenses match.' : 'No licenses yet. Create the first one with "New license" above.') + '</td></tr>';
       }
       paint();
 
+      document.getElementById('newLicense').addEventListener('click', function () { newLicenseForm(); });
       document.getElementById('pills').addEventListener('click', function (e) {
         var b = e.target.closest('button[data-s]'); if (!b) return;
         listState.status = b.dataset.s;
@@ -603,12 +603,14 @@
 
   function clientForm(c) {
     var v = c || {};
-    var field = function (label, name, max) {
-      return '<div class="pj-field"><label>' + label + '</label><input name="' + name + '" maxlength="' + max + '" value="' + esc(v[name] || '') + '"></div>';
+    var field = function (label, name, max, type, hint) {
+      return '<div class="pj-field"><label>' + label + '</label><input name="' + name + '" maxlength="' + max + '" value="' + esc(v[name] || '') + '"' +
+        (type ? ' type="' + type + '"' : '') + (type === 'tel' ? ' inputmode="numeric" pattern="[0-9]{10}" title="Exactly 10 digits"' : '') +
+        (hint ? ' placeholder="' + hint + '"' : '') + '></div>';
     };
     modal({
       title: c ? 'Edit client' : 'New client', submit: c ? 'Save changes' : 'Add client',
-      body: field('Client name', 'client_name', 255) + '<div class="pj-cols">' + field('Phone', 'phone', 30) + field('Email', 'email', 255) + '</div>' +
+      body: field('Client name', 'client_name', 255) + '<div class="pj-cols">' + field('Mobile number', 'phone', 10, 'tel', '10 digits') + field('Email', 'email', 255, 'email', 'name@example.com') + '</div>' +
         field('GST number', 'gst_number', 15) + field('Address', 'address', 500) +
         (c ? '<div class="pj-field"><label>Status</label><select name="client_status"><option value="active">Active</option><option value="inactive"' + (v.client_status === 'inactive' ? ' selected' : '') + '>Inactive</option></select></div>' : ''),
       onSubmit: function (form) {
@@ -626,10 +628,10 @@
     load(api('/products'), function (rows) {
       page('products',
         '<div class="pj-bar"><h2>Products</h2><button class="btn btn-secondary" id="newProduct"><i class="fas fa-plus"></i> New product</button></div>' +
-        '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Product</th><th>Short form</th><th>Keys start with</th><th>Licenses</th><th>Status</th><th></th></tr></thead><tbody id="rows">' +
+        '<div class="pj-card pj-table-wrap"><table class="pj-table"><thead><tr><th>Product</th><th>Product code</th><th>Licenses</th><th>Status</th><th></th></tr></thead><tbody id="rows">' +
         rows.map(function (p, i) {
           return '<tr><td><b>' + esc(p.product_name) + '</b><small>' + esc(p.product_desc || '') + '</small></td><td>' + esc(p.product_code) + '</td>' +
-            '<td><span class="pj-key">' + esc(p.key_prefix) + '-</span></td><td>' + p.licenses + '</td>' +
+            '<td>' + p.licenses + '</td>' +
             '<td>' + (p.product_status === 'active' ? '<span class="pj-chip pj-active">Active</span>' : '<span class="pj-chip">Inactive</span>') + '</td>' +
             '<td class="pj-right"><button type="button" class="btn btn-secondary pj-sm" data-edit="' + i + '">Edit</button></td></tr>';
         }).join('') + '</tbody></table></div>');
@@ -647,14 +649,14 @@
       title: p ? 'Edit product' : 'New product', submit: p ? 'Save changes' : 'Add product',
       body: '<div class="pj-field"><label>Product name</label><input name="product_name" maxlength="255" value="' + esc(v.product_name || '') + '" placeholder="e.g. School Management System"></div>' +
         '<div class="pj-cols">' +
-          '<div class="pj-field"><label>Short form</label><input name="product_code" maxlength="20" value="' + esc(v.product_code || '') + '"' + (p ? ' disabled' : ' placeholder="e.g. SCMS"') + '></div>' +
-          '<div class="pj-field"><label>Key prefix (2 letters)</label><input name="key_prefix" maxlength="2" value="' + esc(v.key_prefix || '') + '"' + (p ? ' disabled' : ' placeholder="e.g. SC"') + '></div>' +
+          '<div class="pj-field"><label>Product code</label><input name="product_code" maxlength="20" value="' + esc(v.product_code || '') + '"' + (p ? ' disabled' : ' placeholder="e.g. SCMS" style="text-transform:uppercase"') + '>' +
+            '<small class="pj-hint">' + (p ? 'Fixed, because it starts every license key for this product.' : 'Letters and numbers. License keys will start with it, e.g. SCMS-XXXX-XXXX-XXXX-XXXX.') + '</small></div>' +
         '</div>' +
         '<div class="pj-field"><label>Description</label><textarea name="product_desc" rows="2" maxlength="500">' + esc(v.product_desc || '') + '</textarea></div>' +
         (p ? '<div class="pj-field"><label>Status</label><select name="product_status"><option value="active">Active</option><option value="inactive"' + (v.product_status === 'inactive' ? ' selected' : '') + '>Inactive</option></select></div>' : ''),
       onSubmit: function (form) {
         var body = {};
-        ['product_name', 'product_code', 'key_prefix', 'product_desc', 'product_status'].forEach(function (n) { if (form.elements[n]) body[n] = form.elements[n].value; });
+        ['product_name', 'product_code', 'product_desc', 'product_status'].forEach(function (n) { if (form.elements[n]) body[n] = form.elements[n].value; });
         return api(p ? '/products/' + p.product_id : '/products', { method: p ? 'PUT' : 'POST', body: body })
           .then(function () { toast('Saved.'); renderProducts(); });
       },

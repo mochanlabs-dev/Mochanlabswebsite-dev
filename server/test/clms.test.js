@@ -124,8 +124,8 @@ const admin = (url, body, method = 'POST') => call(`/api/clms${url}`, body, meth
 const get = (url) => admin(url, undefined, 'GET');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-async function appCall(kind, key, machineId) {
-  const r = await call(`/api/v1/${kind}`, { licenseKey: key, machineId, machineName: 'PC', nonce: crypto.randomBytes(8).toString('hex') });
+async function appCall(kind, key, machineId, productCode) {
+  const r = await call(`/api/v1/${kind}`, { licenseKey: key, machineId, machineName: 'PC', nonce: crypto.randomBytes(8).toString('hex'), ...(productCode ? { productCode } : {}) });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const verifier = crypto.createVerify('RSA-SHA256');
   verifier.update(r.json.payload, 'utf8');
@@ -169,7 +169,7 @@ test('an app installed before the move carries on: same key, same id, same answe
 
 test('keys carry the product prefix, and another product\'s key does not open Weighbridge', { skip }, async () => {
   const odts = await newLicence({ product_id: await productId('ODTS'), client_name: 'Dealer Co' });
-  assert.match(odts.key, /^OD(-[2-9A-HJKMN-Z]{4}){4}$/);
+  assert.match(odts.key, /^ODTS(-[2-9A-HJKMN-Z]{4}){4}$/);
   assert.equal((await appCall('activate', odts.key, 'machine-odts-1')).reason, 'invalid-key');
 });
 
@@ -252,8 +252,21 @@ test('mobile login: create, sign in, switch off', { skip }, async () => {
 test('clients and products can be added; duplicates are refused; admin actions are audited', { skip }, async () => {
   assert.equal((await admin('/clients', { client_name: 'New Client', gst_number: '22aaaaa0000a1z5' })).status, 201);
   assert.equal((await admin('/clients', { client_name: 'new client' })).status, 409);
-  assert.equal((await admin('/products', { product_code: 'SCMS', product_name: 'School Management', key_prefix: 'SC' })).status, 201);
-  assert.equal((await admin('/products', { product_code: 'OTHER', product_name: 'Other', key_prefix: 'wb' })).status, 409);
+  assert.equal((await admin('/products', { product_code: 'SCMS', product_name: 'School Management' })).status, 201);
+  assert.equal((await admin('/products', { product_code: 'scms', product_name: 'Again' })).status, 409);
+  assert.equal((await admin('/products', { product_code: 'S', product_name: 'Too short' })).status, 400);
+  // Phone and email checks, on create and on edit.
+  assert.equal((await admin('/clients', { client_name: 'Bad Phone', phone: '12345' })).status, 400);
+  assert.equal((await admin('/clients', { client_name: 'Bad Phone', phone: '98765 4321x' })).status, 400);
+  assert.equal((await admin('/clients', { client_name: 'Bad Email', email: 'nobody.example.com' })).status, 400);
+  assert.equal((await admin('/clients', { client_name: 'Good Details', phone: '98765 43210', email: 'a@b.co' })).status, 201);
+  const good = (await get('/clients')).json.data.find((c) => c.client_name === 'Good Details');
+  assert.equal(good.phone, '9876543210');
+  assert.equal((await admin('/clients/' + good.client_id, { client_name: 'Good Details', email: 'oops' }, 'PUT')).status, 400);
+  // A new key starts with the product code itself, and typing it loosely still finds it.
+  const made = await newLicence({ product_id: await productId('SCMS'), client_name: 'New Client', plan: '6m' });
+  assert.match(made.key, /^SCMS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal((await appCall('check', made.key.toLowerCase().replace(/-/g, ' '), 'machine-new', 'SCMS')).reason, 'not-activated');
   const clients = (await get('/clients')).json.data;
   assert.equal(clients.find((c) => c.client_name === 'Legacy Stone Co').licenses, 2);
   assert.equal((await get('/overview')).status, 200);

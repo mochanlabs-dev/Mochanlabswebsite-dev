@@ -9,18 +9,22 @@ const { query, queryOne, withTransaction } = require('./licenseDb');
 // No 0/O/1/I/L: keys get read aloud and typed by hand.
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 
-/** PP-XXXX-XXXX-XXXX-XXXX: the product's two letters, then 16 characters from a 31-symbol alphabet. */
-function generateKey(prefix = 'WB') {
+/** CODE-XXXX-XXXX-XXXX-XXXX: the product code (WBMS, ODTS ...), then 16 characters from a 31-symbol alphabet. */
+function generateKey(prefix = 'WBMS') {
   const groups = Array.from({ length: 4 }, () =>
     Array.from({ length: 4 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join(''));
   return `${prefix}-${groups.join('-')}`;
 }
 
-/** Accepts a key typed with stray spaces, lowercase or missing dashes. Without the two letters it is a Weighbridge key. */
+/**
+ * Accepts a key typed with stray spaces, lowercase or missing dashes. The last 16 characters are the random part and
+ * whatever comes before is the product code (or the old two letters). With nothing before, it is an early Weighbridge key.
+ */
 function normalizeKey(raw) {
   const compact = String(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const [prefix, body] = compact.length === 18 ? [compact.slice(0, 2), compact.slice(2)] : ['WB', compact];
-  if (body.length !== 16) return String(raw).trim().toUpperCase();
+  const cut = compact.length > 16 ? compact.length - 16 : 0;
+  const [prefix, body] = cut ? [compact.slice(0, cut), compact.slice(cut)] : ['WB', compact];
+  if (body.length !== 16 || cut > 20) return String(raw).trim().toUpperCase();
   return `${prefix}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}-${body.slice(12, 16)}`;
 }
 

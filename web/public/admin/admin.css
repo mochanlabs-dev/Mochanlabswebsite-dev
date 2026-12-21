@@ -521,3 +521,4 @@ tr:hover td { background: var(--surface) !important; }
 .pj-field label.pj-check { display: inline-flex; }
 .pj-tabs { overflow-x: auto; overflow-y: hidden; }
 .pj-card > .pj-facts { margin: 0; padding: 18px 22px; border-top: 0; }
+.pj-hint { display: block; margin-top: 6px; font-size: .78rem; color: #6b6b70; line-height: 1.4; }
